@@ -158,7 +158,7 @@ function TomorrowCard({
     <Card
       className={cn(
         "mt-4 overflow-hidden border-2 transition-colors",
-        allSkipped ? "border-muted bg-muted/60" : "border-primary/30 bg-gradient-to-br from-card to-accent",
+        allSkipped ? "border-muted bg-muted/60" : "border-primary/30 bg-linear-to-br from-card to-accent",
       )}
     >
       <CardContent className="space-y-4">
