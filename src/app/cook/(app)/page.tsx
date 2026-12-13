@@ -3,6 +3,6 @@ import { Dashboard } from "./dashboard";
 
 export const dynamic = "force-dynamic";
 
-export default function CookHome() {
-  return <Dashboard initial={dashboardView()} />;
+export default async function CookHome() {
+  return <Dashboard initial={await dashboardView()} />;
 }

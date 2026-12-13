@@ -24,7 +24,7 @@ function PinPad() {
   const router = useRouter();
   const next = useSearchParams().get("next") ?? "/cook";
   const [pin, setPin] = useState("");
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<false | "wrongPin" | "tooManyTries">(false);
   const [busy, setBusy] = useState(false);
 
   async function submit(value: string) {
@@ -32,10 +32,11 @@ function PinPad() {
     const res = await fetch("/api/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: value }) });
     setBusy(false);
     if (res.ok) {
-      router.replace(next.startsWith("/") ? next : "/cook");
+      // Only same-site paths: "//host" would leave the app.
+      router.replace(next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/cook");
       router.refresh();
     } else {
-      setError(true);
+      setError(res.status === 429 ? "tooManyTries" : "wrongPin");
       setPin("");
     }
   }
@@ -63,7 +64,7 @@ function PinPad() {
         <CardContent className="space-y-6">
           <div className="text-center">
             <h1 className="text-2xl font-bold">{t("cookLogin")}</h1>
-            <p className={cn("mt-1 text-sm", error ? "text-destructive" : "text-muted-foreground")}>{error ? t("wrongPin") : t("enterPin")}</p>
+            <p className={cn("mt-1 text-sm", error ? "text-destructive" : "text-muted-foreground")}>{error ? t(error) : t("enterPin")}</p>
           </div>
           <div className={cn("flex justify-center gap-3", error && "animate-[shake_0.3s]")}>
             {[0, 1, 2, 3].map((i) => (

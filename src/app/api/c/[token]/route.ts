@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, ctx: { params: Promise<{ token: string }> }) {
   const { token } = await ctx.params;
-  const c = getCustomerByToken(token);
+  const c = await getCustomerByToken(token);
   if (!c || !c.active) return Response.json({ error: "not_found" }, { status: 404 });
-  return Response.json(customerView(c));
+  return Response.json(await customerView(c));
 }

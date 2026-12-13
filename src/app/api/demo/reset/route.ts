@@ -1,5 +1,5 @@
 import { isCook, unauthorized } from "@/lib/auth";
-import { db, DEMO_TOKENS } from "@/lib/db";
+import { db, DEMO_TOKENS, q } from "@/lib/db";
 import { publish } from "@/lib/events";
 import { addDays, nowIST, todayIST } from "@/lib/time";
 
@@ -7,10 +7,10 @@ import { addDays, nowIST, todayIST } from "@/lib/time";
 export async function POST() {
   if (!(await isCook())) return unauthorized();
   const tomorrow = addDays(todayIST(), 1);
-  const placeholders = DEMO_TOKENS.map(() => "?").join(",");
-  db()
-    .prepare(`DELETE FROM skips WHERE date = ? AND customer_id IN (SELECT id FROM customers WHERE token IN (${placeholders}))`)
-    .run(tomorrow, ...DEMO_TOKENS);
-  publish({ kind: "reset", at: nowIST() });
+  const demo = await q<{ id: number }[]>(db().from("customers").select("id").in("token", DEMO_TOKENS));
+  if (demo.length) {
+    await q(db().from("skips").delete().eq("date", tomorrow).in("customer_id", demo.map((c) => c.id)));
+  }
+  await publish({ kind: "reset", at: nowIST() });
   return Response.json({ ok: true });
 }

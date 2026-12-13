@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   if (!(await isCook())) return unauthorized();
-  return Response.json({ cook: getCook() });
+  return Response.json({ cook: await getCook() });
 }
 
 export async function PATCH(request: Request) {
@@ -16,7 +16,7 @@ export async function PATCH(request: Request) {
     return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : undefined;
   };
   const pin = typeof b.pin === "string" && /^\d{4}$/.test(b.pin) ? b.pin : undefined;
-  updateCook({
+  await updateCook({
     name: typeof b.name === "string" && b.name.trim() ? b.name.trim() : undefined,
     business_name: typeof b.business_name === "string" && b.business_name.trim() ? b.business_name.trim() : undefined,
     phone: typeof b.phone === "string" ? b.phone.replace(/\D/g, "").slice(-10) || undefined : undefined,
@@ -28,5 +28,5 @@ export async function PATCH(request: Request) {
   });
   // A new PIN changes the session value: re-issue this device's cookie so the cook stays logged in.
   if (pin) await startSession();
-  return Response.json({ cook: getCook() });
+  return Response.json({ cook: await getCook() });
 }

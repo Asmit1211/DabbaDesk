@@ -8,5 +8,5 @@ export const dynamic = "force-dynamic";
 
 export default async function DemoPage() {
   if (!(await isCook())) redirect("/cook/login?next=/demo");
-  return <DemoStage initial={dashboardView()} tokens={DEMO_TOKENS} />;
+  return <DemoStage initial={await dashboardView()} tokens={DEMO_TOKENS} />;
 }
