@@ -39,4 +39,31 @@ Next.js 16 (App Router), React 19, Tailwind CSS v4, shadcn/ui (Radix), SQLite vi
 
 ## Deploying
 
-Set `APP_ORIGIN` (for example `https://dabba.example.com`) so WhatsApp messages carry the public link, and `DABBA_SECRET` for the session cookie. The host needs a persistent disk for `data/`.
+DabbaDesk runs as **one long-lived Node 24 process** with a **persistent disk**: SQLite lives on that disk, and live updates go over an in-process event bus. Serverless hosts (Vercel, Netlify functions) and multiple replicas will not work. Use a VM, Docker host, Fly.io, Railway or Render with a volume, and run a single instance.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `DABBA_SECRET` | yes | Signs the cook's session cookie. 16+ random chars. Without it, cook login returns 500 in production. |
+| `APP_ORIGIN` | recommended | Public URL (e.g. `https://dabba.example.com`) for links in WhatsApp bills. |
+| `DABBA_DATA_DIR` | recommended | Folder for `dabbadesk.db` on the persistent disk. Defaults to `./data` (`/data` in Docker). |
+| `DABBA_COOK_PIN` | optional | 4-digit cook PIN used only when the database is first created. Defaults to `1234`. |
+
+Generate a secret:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+**Plain Node:** `npm ci && npm run build && npm start` (listens on `PORT`, default 3000). Put it behind HTTPS: the session cookie is `Secure` in production.
+
+**Docker:**
+
+```bash
+docker build -t dabbadesk .
+docker run -d -p 3000:3000 -v dabbadesk-data:/data \
+  -e DABBA_SECRET=... -e APP_ORIGIN=https://dabba.example.com dabbadesk
+```
+
+`GET /api/health` returns 200 when the database answers. A first start seeds demo data; change the PIN, prices and UPI ID under Settings, and remove the demo customers before real use.
+
+Production hardening already in place: wrong PINs are throttled (5 per 15 minutes per IP), security headers are set, and the reverse proxy must pass `X-Forwarded-For` for the throttle to see real client IPs. If the proxy buffers responses, disable buffering for `/api/stream` (SSE).

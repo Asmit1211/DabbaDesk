@@ -5,7 +5,8 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { addDays, addMonths, currentMonthIST, dateRange, monthBounds, nowIST, todayIST } from "./time";
 
-const DATA_DIR = path.join(process.cwd(), "data");
+// Point DABBA_DATA_DIR at a persistent volume in production (e.g. /data).
+const DATA_DIR = process.env.DABBA_DATA_DIR ? path.resolve(process.env.DABBA_DATA_DIR) : path.join(process.cwd(), "data");
 const DB_FILE = path.join(DATA_DIR, "dabbadesk.db");
 
 const SCHEMA = `
@@ -90,7 +91,7 @@ export function db(): DatabaseSync {
   if (!globalThis.__dabbaDb) {
     mkdirSync(DATA_DIR, { recursive: true });
     const d = new DatabaseSync(DB_FILE);
-    d.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    d.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     d.exec(SCHEMA);
     const row = d.prepare("SELECT COUNT(*) AS n FROM cook").get() as { n: number };
     if (row.n === 0) seed(d);
@@ -173,6 +174,12 @@ const PEOPLE: [string, string, number][] = [
 /** The three customers used in the live demo, with readable links. */
 export const DEMO_TOKENS = ["priya-demo", "rahul-demo", "anjali-demo"];
 
+/** First-run cook PIN: DABBA_COOK_PIN if it is 4 digits, else the demo PIN 1234 (change it under Settings). */
+function initialPin(): string {
+  const pin = process.env.DABBA_COOK_PIN;
+  return pin && /^\d{4}$/.test(pin) ? pin : "1234";
+}
+
 function seed(d: DatabaseSync) {
   const rand = rng(20261208);
   const today = todayIST();
@@ -181,7 +188,7 @@ function seed(d: DatabaseSync) {
   d.prepare(
     `INSERT INTO cook (id, name, business_name, phone, upi_id, pin, price_lunch, price_dinner, cutoff_hour)
      VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run("Sunita Kulkarni", "Sunita's Ghar Ka Khana", "9822012345", "sunitakitchen@okaxis", "1234", 80, 90, 22);
+  ).run("Sunita Kulkarni", "Sunita's Ghar Ka Khana", "9822012345", "sunitakitchen@okaxis", initialPin(), 80, 90, 22);
 
   const insRoute = d.prepare("INSERT INTO routes (id, name, name_hi, color, rider) VALUES (?, ?, ?, ?, ?)");
   ROUTES.forEach((r, i) => insRoute.run(i + 1, r.name, r.name_hi, r.color, r.rider));

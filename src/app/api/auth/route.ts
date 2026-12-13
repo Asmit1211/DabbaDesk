@@ -1,9 +1,18 @@
-import { endSession, startSession } from "@/lib/auth";
+import { clearLoginFailures, clientIp, endSession, loginBlockedFor, recordLoginFailure, startSession } from "@/lib/auth";
 import { checkPin } from "@/lib/data";
 
 export async function POST(request: Request) {
+  const ip = clientIp(request);
+  const wait = loginBlockedFor(ip);
+  if (wait > 0) {
+    return Response.json({ ok: false, error: "too_many_attempts" }, { status: 429, headers: { "Retry-After": String(wait) } });
+  }
   const { pin } = (await request.json().catch(() => ({}))) as { pin?: string };
-  if (!pin || !checkPin(String(pin))) return Response.json({ ok: false }, { status: 401 });
+  if (!pin || !checkPin(String(pin))) {
+    recordLoginFailure(ip);
+    return Response.json({ ok: false }, { status: 401 });
+  }
+  clearLoginFailures(ip);
   await startSession();
   return Response.json({ ok: true });
 }

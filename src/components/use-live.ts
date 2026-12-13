@@ -34,6 +34,8 @@ export function useLive(onEvent: (e: LiveEvent) => void): boolean {
 export async function cookFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { cache: "no-store", ...init, headers: { "content-type": "application/json", ...init?.headers } });
   if (res.status === 401) {
+    // Full reload on purpose: the session is gone, so drop all client state with it.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = "/cook/login";
     throw new Error("unauthorized");
   }
