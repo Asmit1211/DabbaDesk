@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 export type LiveEvent = {
   kind: "skip" | "unskip" | "customer" | "payment" | "settings" | "reset" | "menu";
@@ -10,7 +11,10 @@ export type LiveEvent = {
   at: string;
 };
 
-/** Subscribe to the server's SSE stream. Calls `onEvent` for each change; reconnects on its own. */
+/**
+ * Subscribe to the cook's Supabase Realtime channel. Calls `onEvent` for each change;
+ * supabase-js reconnects on its own. The channel name comes from /api/live (cook-only).
+ */
 export function useLive(onEvent: (e: LiveEvent) => void): boolean {
   const [connected, setConnected] = useState(false);
   const handler = useRef(onEvent);
@@ -19,12 +23,24 @@ export function useLive(onEvent: (e: LiveEvent) => void): boolean {
   });
 
   useEffect(() => {
-    const es = new EventSource("/api/stream");
-    es.addEventListener("hello", () => setConnected(true));
-    es.addEventListener("change", (m) => handler.current(JSON.parse((m as MessageEvent).data)));
-    es.onerror = () => setConnected(false);
-    es.onopen = () => setConnected(true);
-    return () => es.close();
+    let client: SupabaseClient | undefined;
+    let cancelled = false;
+    cookFetch<{ url: string; key: string; topic: string }>("/api/live")
+      .then(({ url, key, topic }) => {
+        if (cancelled) return;
+        client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+        client
+          .channel(topic)
+          .on("broadcast", { event: "change" }, ({ payload }) => {
+            for (const e of (payload as { events?: LiveEvent[] }).events ?? []) handler.current(e);
+          })
+          .subscribe((status) => setConnected(status === "SUBSCRIBED"));
+      })
+      .catch(() => setConnected(false));
+    return () => {
+      cancelled = true;
+      client?.removeAllChannels();
+    };
   }, []);
 
   return connected;

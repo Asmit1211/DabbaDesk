@@ -9,5 +9,5 @@ export async function GET(request: NextRequest) {
   if (!(await isCook())) return unauthorized();
   const date = request.nextUrl.searchParams.get("date") ?? todayIST();
   const meal = (request.nextUrl.searchParams.get("meal") === "dinner" ? "dinner" : "lunch") as Meal;
-  return Response.json({ date, meal, routes: routeSheet(date, meal) });
+  return Response.json({ date, meal, routes: await routeSheet(date, meal) });
 }

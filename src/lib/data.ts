@@ -1,6 +1,6 @@
 import "server-only";
-import { db, newToken } from "./db";
-import { publish } from "./events";
+import { cookRow, db, newToken, q } from "./db";
+import { publish, type LiveEvent } from "./events";
 import { addDays, dateRange, formatMonth, istClock, monthBounds, nowIST, todayIST } from "./time";
 
 export type Meal = "lunch" | "dinner";
@@ -37,41 +37,40 @@ export type Customer = {
 
 // ------------------------------------------------------------------ basics
 
-export function getCook(): Cook {
-  return db()
-    .prepare("SELECT name, business_name, phone, upi_id, price_lunch, price_dinner, cutoff_hour FROM cook WHERE id = 1")
-    .get() as Cook;
+export async function getCook(): Promise<Cook> {
+  const { name, business_name, phone, upi_id, price_lunch, price_dinner, cutoff_hour } = await cookRow();
+  return { name, business_name, phone, upi_id, price_lunch, price_dinner, cutoff_hour };
 }
 
-export function checkPin(pin: string): boolean {
-  const row = db().prepare("SELECT pin FROM cook WHERE id = 1").get() as { pin: string };
-  return row.pin === pin;
+export async function checkPin(pin: string): Promise<boolean> {
+  return (await cookRow()).pin === pin;
 }
 
-export function updateCook(patch: Partial<Cook & { pin: string }>) {
+export async function updateCook(patch: Partial<Cook & { pin: string }>) {
   const allowed = ["name", "business_name", "phone", "upi_id", "price_lunch", "price_dinner", "cutoff_hour", "pin"] as const;
-  for (const key of allowed) {
-    if (patch[key] !== undefined) db().prepare(`UPDATE cook SET ${key} = ? WHERE id = 1`).run(patch[key] as string | number);
-  }
-  publish({ kind: "settings", at: nowIST() });
+  const set: Record<string, string | number> = {};
+  for (const key of allowed) if (patch[key] !== undefined) set[key] = patch[key] as string | number;
+  if (Object.keys(set).length) await q(db().from("cook").update(set).eq("id", 1));
+  await publish({ kind: "settings", at: nowIST() });
 }
 
-export function getRoutes(): Route[] {
-  return db().prepare("SELECT * FROM routes ORDER BY id").all() as Route[];
+export async function getRoutes(): Promise<Route[]> {
+  return q<Route[]>(db().from("routes").select("*").order("id"));
 }
 
-export function listCustomers(includeInactive = false): Customer[] {
-  return db()
-    .prepare(`SELECT * FROM customers ${includeInactive ? "" : "WHERE active = 1"} ORDER BY route_id, stop_order, name`)
-    .all() as Customer[];
+export async function listCustomers(includeInactive = false): Promise<Customer[]> {
+  let query = db().from("customers").select("*");
+  if (!includeInactive) query = query.eq("active", 1);
+  return q<Customer[]>(query.order("route_id").order("stop_order").order("name"));
 }
 
-export function getCustomerByToken(token: string): Customer | undefined {
-  return db().prepare("SELECT * FROM customers WHERE token = ?").get(token) as Customer | undefined;
+export async function getCustomerByToken(token: string): Promise<Customer | undefined> {
+  return (await q<Customer | null>(db().from("customers").select("*").eq("token", token).maybeSingle())) ?? undefined;
 }
 
-export function getCustomer(id: number): Customer | undefined {
-  return db().prepare("SELECT * FROM customers WHERE id = ?").get(id) as Customer | undefined;
+export async function getCustomer(id: number): Promise<Customer | undefined> {
+  if (!Number.isInteger(id)) return undefined;
+  return (await q<Customer | null>(db().from("customers").select("*").eq("id", id).maybeSingle())) ?? undefined;
 }
 
 export type CustomerInput = {
@@ -86,35 +85,35 @@ export type CustomerInput = {
   start_date?: string;
 };
 
-export function createCustomer(input: CustomerInput): Customer {
-  const d = db();
-  const max = d.prepare("SELECT COALESCE(MAX(stop_order), 0) AS m FROM customers WHERE route_id = ?").get(input.route_id) as { m: number };
-  const res = d
-    .prepare(
-      `INSERT INTO customers (token, name, phone, address, route_id, stop_order, lunch, dinner, veg_note, lang, start_date, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      newToken(),
-      input.name.trim(),
-      input.phone.replace(/\D/g, "").slice(-10),
-      input.address.trim(),
-      input.route_id,
-      max.m + 1,
-      input.lunch ? 1 : 0,
-      input.dinner ? 1 : 0,
-      input.veg_note?.trim() ?? "",
-      input.lang ?? "en",
-      input.start_date ?? addDays(todayIST(), 1),
-      nowIST(),
-    );
-  const c = getCustomer(Number(res.lastInsertRowid))!;
-  publish({ kind: "customer", customerName: c.name, at: nowIST() });
+export async function createCustomer(input: CustomerInput): Promise<Customer> {
+  const last = await q<{ stop_order: number }[]>(
+    db().from("customers").select("stop_order").eq("route_id", input.route_id).order("stop_order", { ascending: false }).limit(1),
+  );
+  const c = await q<Customer>(
+    db()
+      .from("customers")
+      .insert({
+        token: newToken(),
+        name: input.name.trim(),
+        phone: input.phone.replace(/\D/g, "").slice(-10),
+        address: input.address.trim(),
+        route_id: input.route_id,
+        stop_order: (last[0]?.stop_order ?? 0) + 1,
+        lunch: input.lunch ? 1 : 0,
+        dinner: input.dinner ? 1 : 0,
+        veg_note: input.veg_note?.trim() ?? "",
+        lang: input.lang ?? "en",
+        start_date: input.start_date ?? addDays(todayIST(), 1),
+        created_at: nowIST(),
+      })
+      .select("*")
+      .single(),
+  );
+  await publish({ kind: "customer", customerName: c.name, at: nowIST() });
   return c;
 }
 
-export function updateCustomer(id: number, patch: Partial<CustomerInput & { active: boolean; stop_order: number }>) {
-  const d = db();
+export async function updateCustomer(id: number, patch: Partial<CustomerInput & { active: boolean; stop_order: number }>) {
   const map: Record<string, unknown> = {
     name: patch.name?.trim(),
     phone: patch.phone?.replace(/\D/g, "").slice(-10),
@@ -128,10 +127,11 @@ export function updateCustomer(id: number, patch: Partial<CustomerInput & { acti
     active: patch.active === undefined ? undefined : patch.active ? 1 : 0,
     start_date: patch.start_date,
   };
-  for (const [k, v] of Object.entries(map)) {
-    if (v !== undefined) d.prepare(`UPDATE customers SET ${k} = ? WHERE id = ?`).run(v as string | number, id);
-  }
-  publish({ kind: "customer", customerName: getCustomer(id)?.name, at: nowIST() });
+  const set = Object.fromEntries(Object.entries(map).filter(([, v]) => v !== undefined));
+  const rows = Object.keys(set).length
+    ? await q<{ name: string }[]>(db().from("customers").update(set).eq("id", id).select("name"))
+    : await q<{ name: string }[]>(db().from("customers").select("name").eq("id", id));
+  await publish({ kind: "customer", customerName: rows[0]?.name, at: nowIST() });
 }
 
 // ------------------------------------------------------------------ skips
@@ -148,57 +148,96 @@ export function editable(date: string, cutoffHour: number): boolean {
   return true;
 }
 
-export function skipsFor(customerId: number, from: string, to: string): Set<string> {
-  const rows = db()
-    .prepare("SELECT date, meal FROM skips WHERE customer_id = ? AND date BETWEEN ? AND ?")
-    .all(customerId, from, to) as { date: string; meal: Meal }[];
+export async function skipsFor(customerId: number, from: string, to: string): Promise<Set<string>> {
+  const rows = await q<{ date: string; meal: Meal }[]>(
+    db().from("skips").select("date, meal").eq("customer_id", customerId).gte("date", from).lte("date", to),
+  );
   return new Set(rows.map((r) => `${r.date}|${r.meal}`));
 }
 
 export type SkipResult = { ok: true } | { ok: false; error: "locked" | "not_subscribed" | "before_start" };
 
-export function setSkip(customer: Customer, date: string, meal: Meal, skip: boolean): SkipResult {
-  const cook = getCook();
+function skipCheck(cook: Cook, customer: Customer, date: string, meal: Meal): SkipResult {
   if (!editable(date, cook.cutoff_hour)) return { ok: false, error: "locked" };
   if (!customer[meal]) return { ok: false, error: "not_subscribed" };
   if (date < customer.start_date) return { ok: false, error: "before_start" };
-  const d = db();
-  const at = nowIST();
-  if (skip) {
-    const res = d.prepare("INSERT OR IGNORE INTO skips (customer_id, date, meal, created_at) VALUES (?, ?, ?, ?)").run(customer.id, date, meal, at);
-    if (res.changes) logActivity("skip", customer, date, meal, at);
-  } else {
-    const res = d.prepare("DELETE FROM skips WHERE customer_id = ? AND date = ? AND meal = ?").run(customer.id, date, meal);
-    if (res.changes) logActivity("unskip", customer, date, meal, at);
-  }
   return { ok: true };
 }
 
-/** Skip every subscribed meal in a range (vacation / going home). Locked days are left alone. */
-export function skipRange(customer: Customer, from: string, to: string): number {
-  let n = 0;
-  for (const date of dateRange(from, to).slice(0, 62)) {
-    for (const meal of MEALS) {
-      if (customer[meal] && setSkip(customer, date, meal, true).ok) n++;
+/**
+ * Skip (or un-skip) a set of date/meal pairs that already passed skipCheck.
+ * Only rows that actually changed are logged and broadcast.
+ */
+async function applySkips(customer: Customer, pairs: { date: string; meal: Meal }[], skip: boolean) {
+  if (!pairs.length) return;
+  const at = nowIST();
+  let changed: { date: string; meal: Meal }[];
+  if (skip) {
+    changed = await q<{ date: string; meal: Meal }[]>(
+      db()
+        .from("skips")
+        .upsert(
+          pairs.map((p) => ({ customer_id: customer.id, date: p.date, meal: p.meal, created_at: at })),
+          { onConflict: "customer_id,date,meal", ignoreDuplicates: true },
+        )
+        .select("date, meal"),
+    );
+  } else {
+    changed = [];
+    for (const p of pairs) {
+      const del = await q<{ date: string; meal: Meal }[]>(
+        db().from("skips").delete().match({ customer_id: customer.id, date: p.date, meal: p.meal }).select("date, meal"),
+      );
+      changed.push(...del);
     }
   }
-  return n;
+  if (!changed.length) return;
+  const kind = skip ? "skip" : "unskip";
+  await q(db().from("activity").insert(changed.map((c) => ({ kind, customer_id: customer.id, date: c.date, meal: c.meal, created_at: at }))));
+  await publish(...changed.map((c): LiveEvent => ({ kind, customerName: customer.name, date: c.date, meal: c.meal, at })));
 }
 
-function logActivity(kind: "skip" | "unskip", c: Customer, date: string, meal: Meal, at: string) {
-  db().prepare("INSERT INTO activity (kind, customer_id, date, meal, created_at) VALUES (?, ?, ?, ?, ?)").run(kind, c.id, date, meal, at);
-  publish({ kind, customerName: c.name, date, meal, at });
+/** Skip or un-skip meals on one date. Stops at the first meal that may not change, like the per-meal loop it replaces. */
+export async function setSkips(customer: Customer, date: string, meals: Meal[], skip: boolean): Promise<SkipResult> {
+  const cook = await getCook();
+  const ok: { date: string; meal: Meal }[] = [];
+  let result: SkipResult = { ok: true };
+  for (const meal of meals) {
+    const r = skipCheck(cook, customer, date, meal);
+    if (!r.ok) {
+      result = r;
+      break;
+    }
+    ok.push({ date, meal });
+  }
+  await applySkips(customer, ok, skip);
+  return result;
+}
+
+export async function setSkip(customer: Customer, date: string, meal: Meal, skip: boolean): Promise<SkipResult> {
+  return setSkips(customer, date, [meal], skip);
+}
+
+/** Skip every subscribed meal in a range (vacation / going home). Locked days are left alone. */
+export async function skipRange(customer: Customer, from: string, to: string): Promise<number> {
+  const cook = await getCook();
+  const pairs: { date: string; meal: Meal }[] = [];
+  for (const date of dateRange(from, to).slice(0, 62)) {
+    for (const meal of MEALS) {
+      if (customer[meal] && skipCheck(cook, customer, date, meal).ok) pairs.push({ date, meal });
+    }
+  }
+  await applySkips(customer, pairs, true);
+  return pairs.length;
 }
 
 export type Activity = { id: number; kind: string; name: string; date: string; meal: Meal; created_at: string };
 
-export function recentActivity(limit = 12): Activity[] {
-  return db()
-    .prepare(
-      `SELECT a.id, a.kind, c.name, a.date, a.meal, a.created_at FROM activity a
-       JOIN customers c ON c.id = a.customer_id ORDER BY a.id DESC LIMIT ?`,
-    )
-    .all(limit) as Activity[];
+export async function recentActivity(limit = 12): Promise<Activity[]> {
+  const rows = await q<{ id: number; kind: string; date: string; meal: Meal; created_at: string; customers: { name: string } }[]>(
+    db().from("activity").select("id, kind, date, meal, created_at, customers!inner(name)").order("id", { ascending: false }).limit(limit),
+  );
+  return rows.map(({ customers, ...a }) => ({ ...a, name: customers.name }));
 }
 
 // ------------------------------------------------------------------ counts
@@ -212,21 +251,21 @@ export type DayCounts = {
 };
 
 /** Exact number of tiffins to cook on an IST date. */
-export function countsFor(date: string): DayCounts {
-  const d = db();
-  const routes = getRoutes();
-  const rows = d
-    .prepare(
-      `SELECT c.route_id,
-              SUM(c.lunch)  AS lunch_subs,
-              SUM(c.dinner) AS dinner_subs,
-              SUM(CASE WHEN c.lunch  = 1 AND EXISTS (SELECT 1 FROM skips s WHERE s.customer_id = c.id AND s.date = ? AND s.meal = 'lunch')  THEN 1 ELSE 0 END) AS lunch_skips,
-              SUM(CASE WHEN c.dinner = 1 AND EXISTS (SELECT 1 FROM skips s WHERE s.customer_id = c.id AND s.date = ? AND s.meal = 'dinner') THEN 1 ELSE 0 END) AS dinner_skips
-       FROM customers c
-       WHERE c.active = 1 AND c.start_date <= ?
-       GROUP BY c.route_id`,
-    )
-    .all(date, date, date) as { route_id: number; lunch_subs: number; dinner_subs: number; lunch_skips: number; dinner_skips: number }[];
+export async function countsFor(date: string, routesIn?: Route[]): Promise<DayCounts> {
+  const [routes, raw] = await Promise.all([
+    routesIn ?? getRoutes(),
+    q<{ route_id: number; lunch_subs: number | string; dinner_subs: number | string; lunch_skips: number | string; dinner_skips: number | string }[]>(
+      db().rpc("day_counts", { p_date: date }),
+    ),
+  ]);
+  // Postgres bigint sums may arrive as strings; normalise to numbers.
+  const rows = raw.map((r) => ({
+    route_id: r.route_id,
+    lunch_subs: Number(r.lunch_subs),
+    dinner_subs: Number(r.dinner_subs),
+    lunch_skips: Number(r.lunch_skips),
+    dinner_skips: Number(r.dinner_skips),
+  }));
 
   const lunch = { subscribed: 0, skipped: 0, count: 0 };
   const dinner = { subscribed: 0, skipped: 0, count: 0 };
@@ -248,13 +287,16 @@ export function countsFor(date: string): DayCounts {
 }
 
 /** Who skipped on a date (for the dashboard list). */
-export function skippersOn(date: string): { name: string; meal: Meal; created_at: string }[] {
-  return db()
-    .prepare(
-      `SELECT c.name, s.meal, s.created_at FROM skips s JOIN customers c ON c.id = s.customer_id
-       WHERE s.date = ? AND c.active = 1 ORDER BY s.created_at DESC`,
-    )
-    .all(date) as { name: string; meal: Meal; created_at: string }[];
+export async function skippersOn(date: string): Promise<{ name: string; meal: Meal; created_at: string }[]> {
+  const rows = await q<{ meal: Meal; created_at: string; customers: { name: string } }[]>(
+    db()
+      .from("skips")
+      .select("meal, created_at, customers!inner(name, active)")
+      .eq("date", date)
+      .eq("customers.active", 1)
+      .order("created_at", { ascending: false }),
+  );
+  return rows.map((r) => ({ name: r.customers.name, meal: r.meal, created_at: r.created_at }));
 }
 
 // ------------------------------------------------------------------ route sheet
@@ -269,19 +311,15 @@ export type Stop = {
   skipped: boolean;
 };
 
-export function routeSheet(date: string, meal: Meal): { route: Route; stops: Stop[]; deliver: number }[] {
-  const d = db();
-  const rows = d
-    .prepare(
-      `SELECT c.id, c.name, c.phone, c.address, c.stop_order, c.veg_note, c.route_id,
-              EXISTS (SELECT 1 FROM skips s WHERE s.customer_id = c.id AND s.date = ? AND s.meal = ?) AS skipped
-       FROM customers c
-       WHERE c.active = 1 AND c.start_date <= ? AND c.${meal === "lunch" ? "lunch" : "dinner"} = 1
-       ORDER BY c.route_id, c.stop_order`,
-    )
-    .all(date, meal, date) as (Omit<Stop, "skipped"> & { route_id: number; skipped: number })[];
-  return getRoutes().map((route) => {
-    const stops = rows.filter((r) => r.route_id === route.id).map((r) => ({ ...r, skipped: !!r.skipped }));
+export async function routeSheet(date: string, meal: Meal): Promise<{ route: Route; stops: Stop[]; deliver: number }[]> {
+  const [routes, rows] = await Promise.all([
+    getRoutes(),
+    q<(Stop & { route_id: number })[]>(db().rpc("route_sheet", { p_date: date, p_meal: meal })),
+  ]);
+  return routes.map((route) => {
+    const stops: Stop[] = rows
+      .filter((r) => r.route_id === route.id)
+      .map((r) => ({ id: r.id, name: r.name, phone: r.phone, address: r.address, stop_order: r.stop_order, veg_note: r.veg_note, skipped: !!r.skipped }));
     return { route, stops, deliver: stops.filter((s) => !s.skipped).length };
   });
 }
@@ -325,6 +363,7 @@ export function appOrigin(request?: Request): string {
     const host = h.get("x-forwarded-host") ?? h.get("host");
     if (host) return `${h.get("x-forwarded-proto") ?? "http"}://${host}`;
   }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
   return "http://localhost:3000";
 }
 
@@ -351,21 +390,18 @@ function billMessage(cook: Cook, b: Omit<Bill, "whatsapp">, origin: string): str
   ].join("\n");
 }
 
-function computeBill(cook: Cook, c: Customer, month: string, origin: string): Bill {
+type Payment = { customer_id: number; amount: number; paid_at: string };
+
+/** Pure bill calculation from pre-fetched skip counts (counted from the customer's start date) and payment. */
+function computeBill(cook: Cook, c: Customer, month: string, origin: string, sk: { lunch: number; dinner: number }, pay: Payment | undefined): Bill {
   const { first, last } = monthBounds(month);
   const from = c.start_date > first ? c.start_date : first;
   const days = from > last ? 0 : dateRange(from, last).length;
-  const sk = db()
-    .prepare("SELECT meal, COUNT(*) AS n FROM skips WHERE customer_id = ? AND date BETWEEN ? AND ? GROUP BY meal")
-    .all(c.id, from, last) as { meal: Meal; n: number }[];
-  const skippedLunch = c.lunch ? (sk.find((s) => s.meal === "lunch")?.n ?? 0) : 0;
-  const skippedDinner = c.dinner ? (sk.find((s) => s.meal === "dinner")?.n ?? 0) : 0;
+  const skippedLunch = c.lunch ? sk.lunch : 0;
+  const skippedDinner = c.dinner ? sk.dinner : 0;
   const lunches = c.lunch ? days - skippedLunch : 0;
   const dinners = c.dinner ? days - skippedDinner : 0;
   const amount = lunches * cook.price_lunch + dinners * cook.price_dinner;
-  const pay = db().prepare("SELECT amount, paid_at FROM payments WHERE customer_id = ? AND month = ?").get(c.id, month) as
-    | { amount: number; paid_at: string }
-    | undefined;
   const base = {
     customerId: c.id,
     name: c.name,
@@ -386,29 +422,46 @@ function computeBill(cook: Cook, c: Customer, month: string, origin: string): Bi
   return { ...base, whatsapp: whatsappLink(c.phone, billMessage(cook, base, origin)) };
 }
 
-export function billsFor(month: string, origin = appOrigin()): Bill[] {
-  const cook = getCook();
-  const { last } = monthBounds(month);
-  return listCustomers(true)
+export async function billsFor(month: string, origin = appOrigin()): Promise<Bill[]> {
+  const { first, last } = monthBounds(month);
+  const [cook, customers, counts, payments] = await Promise.all([
+    getCook(),
+    listCustomers(true),
+    q<{ customer_id: number; meal: Meal; n: number | string }[]>(db().rpc("skip_counts", { p_from: first, p_to: last })),
+    q<Payment[]>(db().from("payments").select("customer_id, amount, paid_at").eq("month", month)),
+  ]);
+  const skipsOf = (id: number) => ({
+    lunch: Number(counts.find((r) => r.customer_id === id && r.meal === "lunch")?.n ?? 0),
+    dinner: Number(counts.find((r) => r.customer_id === id && r.meal === "dinner")?.n ?? 0),
+  });
+  return customers
     .filter((c) => c.start_date <= last)
-    .map((c) => computeBill(cook, c, month, origin))
+    .map((c) => computeBill(cook, c, month, origin, skipsOf(c.id), payments.find((p) => p.customer_id === c.id)))
     .filter((b) => b.days > 0 && (b.lunches + b.dinners > 0 || b.paid));
 }
 
-export function billFor(c: Customer, month: string, origin = appOrigin()): Bill {
-  return computeBill(getCook(), c, month, origin);
+export async function billFor(c: Customer, month: string, origin = appOrigin(), cookIn?: Cook): Promise<Bill> {
+  const { first, last } = monthBounds(month);
+  const from = c.start_date > first ? c.start_date : first;
+  const [cook, skips, pay] = await Promise.all([
+    cookIn ?? getCook(),
+    q<{ meal: Meal }[]>(db().from("skips").select("meal").eq("customer_id", c.id).gte("date", from).lte("date", last)),
+    q<Payment | null>(db().from("payments").select("customer_id, amount, paid_at").eq("customer_id", c.id).eq("month", month).maybeSingle()),
+  ]);
+  const sk = { lunch: skips.filter((s) => s.meal === "lunch").length, dinner: skips.filter((s) => s.meal === "dinner").length };
+  return computeBill(cook, c, month, origin, sk, pay ?? undefined);
 }
 
-export function setPaid(customerId: number, month: string, paid: boolean) {
-  const c = getCustomer(customerId);
+export async function setPaid(customerId: number, month: string, paid: boolean) {
+  const c = await getCustomer(customerId);
   if (!c) return;
   if (paid) {
-    const bill = billFor(c, month);
-    db()
-      .prepare("INSERT OR REPLACE INTO payments (customer_id, month, amount, paid_at) VALUES (?, ?, ?, ?)")
-      .run(customerId, month, bill.amount, nowIST());
+    const bill = await billFor(c, month);
+    await q(
+      db().from("payments").upsert({ customer_id: customerId, month, amount: bill.amount, paid_at: nowIST() }, { onConflict: "customer_id,month" }),
+    );
   } else {
-    db().prepare("DELETE FROM payments WHERE customer_id = ? AND month = ?").run(customerId, month);
+    await q(db().from("payments").delete().eq("customer_id", customerId).eq("month", month));
   }
-  publish({ kind: "payment", customerName: c.name, at: nowIST() });
+  await publish({ kind: "payment", customerName: c.name, at: nowIST() });
 }

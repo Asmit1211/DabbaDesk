@@ -4,7 +4,7 @@ import { getCustomer, getRoutes, updateCustomer, type CustomerInput } from "@/li
 type Patch = Partial<CustomerInput & { active: boolean; stop_order: number }>;
 
 /** Keep only well-typed fields from the request body. */
-function clean(b: Record<string, unknown>): Patch | null {
+async function clean(b: Record<string, unknown>): Promise<Patch | null> {
   const p: Patch = {};
   const str = (k: "name" | "phone" | "address" | "veg_note", max: number) => {
     if (b[k] === undefined) return true;
@@ -20,7 +20,7 @@ function clean(b: Record<string, unknown>): Patch | null {
     p[k] = b[k] as boolean;
   }
   if (b.route_id !== undefined) {
-    if (!getRoutes().some((r) => r.id === b.route_id)) return null;
+    if (!(await getRoutes()).some((r) => r.id === b.route_id)) return null;
     p.route_id = b.route_id as number;
   }
   if (b.stop_order !== undefined) {
@@ -41,10 +41,10 @@ function clean(b: Record<string, unknown>): Patch | null {
 export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!(await isCook())) return unauthorized();
   const id = Number((await ctx.params).id);
-  if (!getCustomer(id)) return Response.json({ error: "not_found" }, { status: 404 });
+  if (!(await getCustomer(id))) return Response.json({ error: "not_found" }, { status: 404 });
   const body = await request.json().catch(() => null);
-  const patch = body && typeof body === "object" ? clean(body as Record<string, unknown>) : null;
+  const patch = body && typeof body === "object" ? await clean(body as Record<string, unknown>) : null;
   if (!patch) return Response.json({ error: "bad_request" }, { status: 400 });
-  updateCustomer(id, patch);
-  return Response.json({ customer: getCustomer(id) });
+  await updateCustomer(id, patch);
+  return Response.json({ customer: await getCustomer(id) });
 }

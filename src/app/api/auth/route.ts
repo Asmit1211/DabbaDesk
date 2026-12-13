@@ -3,16 +3,16 @@ import { checkPin } from "@/lib/data";
 
 export async function POST(request: Request) {
   const ip = clientIp(request);
-  const wait = loginBlockedFor(ip);
+  const wait = await loginBlockedFor(ip);
   if (wait > 0) {
     return Response.json({ ok: false, error: "too_many_attempts" }, { status: 429, headers: { "Retry-After": String(wait) } });
   }
   const { pin } = (await request.json().catch(() => ({}))) as { pin?: string };
-  if (!pin || !checkPin(String(pin))) {
-    recordLoginFailure(ip);
+  if (!pin || !(await checkPin(String(pin)))) {
+    await recordLoginFailure(ip);
     return Response.json({ ok: false }, { status: 401 });
   }
-  clearLoginFailures(ip);
+  await clearLoginFailures(ip);
   await startSession();
   return Response.json({ ok: true });
 }
